@@ -33,4 +33,4 @@ module hamming_decoder (
   end
   assign error_sec = (s != 4'd0) && (s_total == 1'b1);
   assign error_ded = (s != 4'd0) && (s_total == 1'b0);
-endmodule
+endmodule

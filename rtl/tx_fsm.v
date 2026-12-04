@@ -1,5 +1,5 @@
 module tx_fsm (
-  input clk_16x, reset, tx_start,
+  input clk, en_16x, reset, tx_start,
   input [12:0] data_in,
   output reg data_out,
   output done
@@ -16,7 +16,7 @@ module tx_fsm (
     endcase
   end
   reg [12:0] shift_reg;
-  always @(posedge clk_16x or posedge reset) begin
+  always @(posedge clk or posedge reset) begin
     if (reset) begin
       state <= idle;
       data_out <= 1'b1;
@@ -24,7 +24,7 @@ module tx_fsm (
       bit_counter <= 4'd0;
       shift_reg <= 13'd0;
     end
-    else begin
+    else if (en_16x) begin
       state <= next_state;
       case (state)
         idle: begin
@@ -54,4 +54,4 @@ module tx_fsm (
     end
   end 
   assign done = (state == stop && tick_counter == 4'd15);
-endmodule
+endmodule

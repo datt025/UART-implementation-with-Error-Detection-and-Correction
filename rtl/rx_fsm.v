@@ -1,17 +1,12 @@
 module rx_fsm (
-  input clk_16x, reset, data_in,
+  input clk, en_16x, reset, data_in,
+  input voted_bit,                      // bit da vote (tu oversampling_filter, qua thanh ghi pipeline)
+  output [3:0] tick,                    // tick_counter dua ra de oversampling_filter lay mau
   output [12:0] rx_frame,
   output done
 );
   reg [3:0] tick_counter, bit_counter;  // bo dem tick va so bit nhan duoc
-  wire voted_bit;                       // output cua oversampling filter
-  oversampling_filter inst0 (
-    .clk_16x(clk_16x),
-    .reset(reset),
-    .data_in(data_in),
-    .tick(tick_counter),
-    .voted_bit(voted_bit)
-  );
+  assign tick = tick_counter;
   parameter idle=2'b00, start=2'b01, data=2'b10, stop=2'b11;
   reg [1:0] state, next_state;
   reg [12:0] shift_reg;
@@ -29,14 +24,14 @@ module rx_fsm (
       stop: next_state = (tick_counter == 4'd15) ? idle : stop; // nhan xong thi dung
     endcase
   end
-  always @(posedge clk_16x or posedge reset) begin
+  always @(posedge clk or posedge reset) begin
     if (reset) begin
       state <= idle;
       tick_counter <= 4'd0;
       bit_counter <= 4'd0;
       shift_reg <= 13'd0;
     end
-    else begin
+    else if (en_16x) begin
       state <= next_state;
       case (state) 
         idle: begin
