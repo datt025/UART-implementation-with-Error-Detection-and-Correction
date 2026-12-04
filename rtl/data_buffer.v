@@ -1,4 +1,4 @@
-module queue #(
+module data_buffer #(
   parameter data_width = 8, addr_width = 4
 )( 
   input wire clk,rs,w_en,r_en,
