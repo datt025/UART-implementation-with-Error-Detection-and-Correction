@@ -1,6 +1,6 @@
 module uart_top (
   input clk, reset,
-  input [2:0] baud_rate_sel,
+  input [15:0] baud_div,            // so chu ky clk giua 2 xung en_16x
   input [7:0] send_data,
   input send, receive,              // xung 1 chu ky clk
   output [7:0] receive_data,
@@ -14,7 +14,7 @@ module uart_top (
   baudrate_generator inst0 (
     .clk(clk),
     .reset(reset),
-    .baud_rate_sel(baud_rate_sel),
+    .baud_div(baud_div),
     .en_16x(en_16x)
   );
 
