@@ -1,8 +1,11 @@
 // =============================================================================
-// uart_csr - thanh ghi dieu khien cho UART (Avalon-MM slave, 32 bit)
-//   Khong chua luong du lieu stream (xem uart_st). Giao tiep voi uart_st qua
-//   tx_en / rx_en / rx_last / tx_fire / rx_fire.
-//   Doc: fixed readLatency = 1, ghi khong wait. Dia chi theo word.
+// uart_wrapper - gop uart_avalon + uart_csr + uart_st thanh 1 module
+//
+// UART (Hamming SEC-DED, oversampling 16x) + Avalon-MM CSR + Avalon-ST cho IP DMA
+// Reset: reset_n muc thap (dung chung chuan Avalon/Platform Designer)
+//   - s_*     : Avalon-MM slave (CSR)                (truoc day: uart_csr)
+//   - st_tx_* : Avalon-ST sink   (MM->ST -> UART TX) (truoc day: uart_st)
+//   - st_rx_* : Avalon-ST source (UART RX -> ST->MM) (truoc day: uart_st)
 //
 // Register map (word address):
 //   0 CTRL    W: [0] TX_START (tu xoa), [1] RX_START (tu xoa)
@@ -20,11 +23,15 @@
 //   6 TX_DATA W : CPU day 1 byte vao TX FIFO (chi khi kenh TX khong chay)
 //   7 RX_DATA R : CPU lay 1 byte tu RX FIFO  (chi khi kenh RX khong chay)
 // Ghi TX_LEN/RX_LEN khi kenh tuong ung dang busy se bi bo qua.
+//
+// Avalon-MM: fixed readLatency = 1, ghi khong wait.
+// Avalon-ST: 8 bit, readyLatency = 0; RX source co sop/eop.
 // =============================================================================
-module uart_csr #(
-  parameter [15:0] RESET_DIV = 16'd27     // gia tri baud_div sau reset (50 MHz, 115200)
+module uart_wrapper #(
+  parameter SYS_CLK    = 50000000,     // Hz, chi dung de tinh baud_div sau reset
+  parameter RESET_BAUD = 115200        // baud mac dinh sau reset
 ) (
-  input clk, reset,                       // reset: muc cao, bat dong bo
+  input         clk, reset_n,
 
   // Avalon-MM slave (CSR)
   input  [2:0]  s_address,
@@ -33,26 +40,71 @@ module uart_csr #(
   input  [31:0] s_writedata,
   output [31:0] s_readdata,
 
+  // Avalon-ST sink (TX)
+  input  [7:0]  st_tx_data,
+  input         st_tx_valid,
+  output        st_tx_ready,
+  input         st_tx_sop,              // SGDMA luon xuat sop/eop; khong dung, do dai tinh theo TX_LEN
+  input         st_tx_eop,
+
+  // Avalon-ST source (RX)
+  output [7:0]  st_rx_data,
+  output        st_rx_valid,
+  input         st_rx_ready,
+  output        st_rx_sop,
+  output        st_rx_eop,
+
   output        irq,
 
-  // sang/tu uart_st
-  output        tx_en,                    // kenh TX dang chay (busy)
-  output        rx_en,                    // kenh RX dang chay (busy)
-  output        rx_last,                  // byte RX sap giao la byte cuoi (rx_len == 1)
-  input         tx_fire,                  // 1 byte da di qua kenh TX
-  input         rx_fire,                  // 1 byte da di qua kenh RX
-
-  // CPU truc tiep (TX_DATA / RX_DATA)
-  output        cpu_send,
-  output [7:0]  cpu_send_data,
-  output        cpu_pop,
-
-  // phia UART
-  input  [7:0]  uart_receive_data,
-  input         tx_full, tx_empty, rx_full, rx_empty,
-  input         rx_sec, rx_ded,
-  output [15:0] baud_div
+  // chan UART
+  input         rx_pin,
+  output        tx_pin
 );
+  wire reset = ~reset_n;
+  localparam [15:0] RESET_DIV = (SYS_CLK + 8 * RESET_BAUD) / (16 * RESET_BAUD);
+
+  // ---- phia FIFO cua uart_core
+  wire        uart_send, uart_receive;
+  wire [7:0]  uart_send_data, uart_receive_data;
+  wire        tx_full, tx_empty, rx_full, rx_empty, rx_sec, rx_ded;
+  wire [15:0] baud_div;
+
+  // ---- CSR <-> ST (noi bo)
+  wire        tx_en, rx_en, rx_last, tx_fire, rx_fire;
+
+  // ---- 2 nguon day/lay byte: stream (khoi ST) va CPU truc tiep (khoi CSR)
+  //      loai tru nhau: stream chi chay khi busy, CPU chi khi !busy
+  wire        st_send, st_receive;
+  wire [7:0]  st_send_data;
+  wire        cpu_send, cpu_pop;
+  wire [7:0]  cpu_send_data;
+
+  assign uart_send      = st_send | cpu_send;
+  assign uart_send_data = st_send ? st_send_data : cpu_send_data;
+  assign uart_receive   = st_receive | cpu_pop;
+
+  uart_core u_core (
+    .clk(clk),
+    .reset(reset),
+    .baud_div(baud_div),
+    .send_data(uart_send_data),
+    .send(uart_send),
+    .receive(uart_receive),
+    .receive_data(uart_receive_data),
+    .rx_pin(rx_pin),
+    .tx_pin(tx_pin),
+    .rx_sec(rx_sec),
+    .rx_ded(rx_ded),
+    .tx_full(tx_full),
+    .rx_full(rx_full),
+    .tx_empty(tx_empty),
+    .rx_empty(rx_empty)
+  );
+
+  // ===========================================================================
+  // ======================== CSR (truoc day: uart_csr) ========================
+  // ===========================================================================
+
   // ---------------------------------------------------------------- thanh ghi
   reg        tx_busy, rx_busy, tx_done, rx_done;
   reg        tx_irq_en, rx_irq_en;
@@ -150,4 +202,56 @@ module uart_csr #(
 
   // ---------------------------------------------------------------- ngat
   assign irq = (tx_done & tx_irq_en) | (rx_done & rx_irq_en);
+
+  // ===========================================================================
+  // ======================== ST (truoc day: uart_st) ==========================
+  // ===========================================================================
+
+  // ---------------------------------------------------------------- sink (TX)
+  // tx_hold: sau moi byte day vao FIFO, ha ready 1 chu ky de tx_full kip cap nhat
+  // (chua biet tx_full cua FIFO la combinational hay registered). Toc do toi da
+  // 1 byte / 2 chu ky, van cao hon toc do UART rat nhieu. ready khong phu thuoc valid.
+  reg tx_hold;
+  assign st_tx_ready  = tx_en && !tx_full && !tx_hold;
+  assign tx_fire      = st_tx_valid && st_tx_ready;
+  assign st_send      = tx_fire;
+  assign st_send_data = st_tx_data;
+
+  always @(posedge clk or posedge reset) begin
+    if (reset) tx_hold <= 1'b0;
+    else       tx_hold <= tx_fire;
+  end
+
+  // ---------------------------------------------------------------- source (RX)
+  // Dem 1 phan tu: pop FIFO (st_receive) -> sau 1 chu ky lay uart_receive_data
+  // -> giu den khi st_rx_ready. Moi byte ~3 chu ky.
+  reg       rx_pop_d, rx_vld_r, rx_first;
+  reg [7:0] rx_dat_r;
+  assign st_receive = rx_en && !rx_empty && !rx_vld_r && !rx_pop_d;
+  assign rx_fire    = rx_vld_r && st_rx_ready;
+
+  always @(posedge clk or posedge reset) begin
+    if (reset) begin
+      rx_pop_d <= 1'b0;
+      rx_vld_r <= 1'b0;
+      rx_dat_r <= 8'd0;
+      rx_first <= 1'b1;
+    end
+    else begin
+      rx_pop_d <= st_receive;
+      if (rx_pop_d) begin
+        rx_dat_r <= uart_receive_data;
+        rx_vld_r <= 1'b1;
+      end
+      else if (rx_fire) rx_vld_r <= 1'b0;
+
+      if (!rx_en)        rx_first <= 1'b1;
+      else if (rx_fire)  rx_first <= 1'b0;
+    end
+  end
+
+  assign st_rx_data  = rx_dat_r;
+  assign st_rx_valid = rx_vld_r;
+  assign st_rx_sop   = rx_first;
+  assign st_rx_eop   = rx_last;
 endmodule
