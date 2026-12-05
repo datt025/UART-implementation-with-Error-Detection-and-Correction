@@ -1,4 +1,4 @@
-module uart_top (
+module uart_core (
   input clk, reset,
   input [15:0] baud_div,            // so chu ky clk giua 2 xung en_16x
   input [7:0] send_data,
